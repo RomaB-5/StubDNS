@@ -1,0 +1,9 @@
+[package]
+name = "stub-dns"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crossbeam-channel = "0.5.15"
+libc = "0.2"
+socket2 = { version = "0.5", features = ["all"] }
