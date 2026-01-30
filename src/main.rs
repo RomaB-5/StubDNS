@@ -2,7 +2,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::{Read, Write};
 use std::net::{
-    Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream,
+    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream,
 };
 use std::os::fd::AsRawFd;
 use std::thread;
@@ -20,17 +20,22 @@ fn main() -> std::io::Result<()> {
     let tcp_accept_threads = config.tcp_accept_threads;
     let tcp_worker_threads = config.tcp_worker_threads;
     let port = config.port;
+    let bind_v4 = config.bind_v4;
+    let bind_v6 = config.bind_v6;
 
     eprintln!(
         "Starting DNS stub: UDP threads={}, TCP accept threads={}, TCP worker threads={}",
         udp_threads, tcp_accept_threads, tcp_worker_threads
     );
-    eprintln!("Listening on UDP/TCP port {}", port);
+    eprintln!(
+        "Listening on UDP/TCP port {} (v4: {}, v6: {})",
+        port, bind_v4, bind_v6
+    );
 
     // ---------- UDP workers (v4 + v6) ----------
     for i in 0..udp_threads {
-        let udp4 = bind_udp_v4_reuseport(port)?;
-        let udp6 = bind_udp_v6_reuseport(port)?;
+        let udp4 = bind_udp_v4_reuseport(bind_v4, port)?;
+        let udp6 = bind_udp_v6_reuseport(bind_v6, port)?;
         thread::Builder::new()
             .name(format!("udp-worker-{i}"))
             .spawn(move || udp_worker_loop(udp4, udp6))
@@ -54,7 +59,7 @@ fn main() -> std::io::Result<()> {
         let tx = tx.clone();
         thread::Builder::new()
             .name(format!("tcp-accept-v4-{i}"))
-            .spawn(move || tcp_accept_loop_v4(tx, port))
+            .spawn(move || tcp_accept_loop_v4(tx, bind_v4, port))
             .expect("spawn tcp accept v4");
     }
 
@@ -63,7 +68,7 @@ fn main() -> std::io::Result<()> {
         let tx = tx.clone();
         thread::Builder::new()
             .name(format!("tcp-accept-v6-{i}"))
-            .spawn(move || tcp_accept_loop_v6(tx, port))
+            .spawn(move || tcp_accept_loop_v6(tx, bind_v6, port))
             .expect("spawn tcp accept v6");
     }
 
@@ -120,8 +125,8 @@ fn udp_worker_loop(udp4: std::net::UdpSocket, udp6: std::net::UdpSocket) {
     }
 }
 
-fn tcp_accept_loop_v4(tx: Sender<TcpStream>, port: u16) {
-    let listener = bind_tcp_listener_v4_reuseport(port).expect("bind tcp v4");
+fn tcp_accept_loop_v4(tx: Sender<TcpStream>, bind: Ipv4Addr, port: u16) {
+    let listener = bind_tcp_listener_v4_reuseport(bind, port).expect("bind tcp v4");
     for s in listener.incoming() {
         match s {
             Ok(stream) => {
@@ -133,8 +138,8 @@ fn tcp_accept_loop_v4(tx: Sender<TcpStream>, port: u16) {
     }
 }
 
-fn tcp_accept_loop_v6(tx: Sender<TcpStream>, port: u16) {
-    let listener = bind_tcp_listener_v6_reuseport(port).expect("bind tcp v6");
+fn tcp_accept_loop_v6(tx: Sender<TcpStream>, bind: Ipv6Addr, port: u16) {
+    let listener = bind_tcp_listener_v6_reuseport(bind, port).expect("bind tcp v6");
     for s in listener.incoming() {
         match s {
             Ok(stream) => {
@@ -342,43 +347,43 @@ fn find_question_end(packet: &[u8]) -> Option<usize> {
     i.checked_add(4)
 }
 
-fn bind_udp_v4_reuseport(port: u16) -> std::io::Result<std::net::UdpSocket> {
+fn bind_udp_v4_reuseport(bind: Ipv4Addr, port: u16) -> std::io::Result<std::net::UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
     // Linux-only fast scaling:
     sock.set_reuse_port(true)?;
-    sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+    sock.bind(&SocketAddrV4::new(bind, port).into())?;
     let udp: std::net::UdpSocket = sock.into();
     udp.set_nonblocking(true)?;
     Ok(udp)
 }
 
-fn bind_udp_v6_reuseport(port: u16) -> std::io::Result<std::net::UdpSocket> {
+fn bind_udp_v6_reuseport(bind: Ipv6Addr, port: u16) -> std::io::Result<std::net::UdpSocket> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_only_v6(true)?; // keep v4 and v6 separate
     sock.set_reuse_address(true)?;
     sock.set_reuse_port(true)?;
-    sock.bind(&SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0).into())?;
+    sock.bind(&SocketAddrV6::new(bind, port, 0, 0).into())?;
     let udp: std::net::UdpSocket = sock.into();
     udp.set_nonblocking(true)?;
     Ok(udp)
 }
 
-fn bind_tcp_listener_v4_reuseport(port: u16) -> std::io::Result<TcpListener> {
+fn bind_tcp_listener_v4_reuseport(bind: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
     let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     sock.set_reuse_address(true)?;
     sock.set_reuse_port(true)?;
-    sock.bind(&SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)).into())?;
+    sock.bind(&SocketAddr::V4(SocketAddrV4::new(bind, port)).into())?;
     sock.listen(1024)?;
     Ok(sock.into())
 }
 
-fn bind_tcp_listener_v6_reuseport(port: u16) -> std::io::Result<TcpListener> {
+fn bind_tcp_listener_v6_reuseport(bind: Ipv6Addr, port: u16) -> std::io::Result<TcpListener> {
     let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
     sock.set_only_v6(true)?;
     sock.set_reuse_address(true)?;
     sock.set_reuse_port(true)?;
-    sock.bind(&SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0)).into())?;
+    sock.bind(&SocketAddr::V6(SocketAddrV6::new(bind, port, 0, 0)).into())?;
     sock.listen(1024)?;
     Ok(sock.into())
 }
@@ -388,6 +393,8 @@ struct Config {
     tcp_accept_threads: usize,
     tcp_worker_threads: usize,
     port: u16,
+    bind_v4: Ipv4Addr,
+    bind_v6: Ipv6Addr,
 }
 
 fn parse_args() -> Config {
@@ -399,11 +406,15 @@ fn parse_args() -> Config {
         .map(|n| n.get())
         .unwrap_or(4);
     let default_port = 53u16;
+    let default_bind_v4 = Ipv4Addr::UNSPECIFIED;
+    let default_bind_v6 = Ipv6Addr::UNSPECIFIED;
 
     let mut udp_threads = default_udp_threads;
     let mut tcp_accept_threads = default_tcp_accept_threads;
     let mut tcp_worker_threads = default_tcp_worker_threads;
     let mut port = default_port;
+    let mut bind_v4 = default_bind_v4;
+    let mut bind_v6 = default_bind_v6;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -419,6 +430,13 @@ fn parse_args() -> Config {
             }
             "--port" => {
                 port = parse_u16("--port", args.next());
+            }
+            "--bind" => {
+                let ip = parse_ip("--bind", args.next());
+                match ip {
+                    IpAddr::V4(v4) => bind_v4 = v4,
+                    IpAddr::V6(v6) => bind_v6 = v6,
+                }
             }
             "-h" | "--help" => {
                 print_usage_and_exit(0);
@@ -440,6 +458,8 @@ fn parse_args() -> Config {
         tcp_accept_threads,
         tcp_worker_threads,
         port,
+        bind_v4,
+        bind_v6,
     }
 }
 
@@ -471,6 +491,20 @@ fn parse_u16(flag: &str, value: Option<String>) -> u16 {
     }
 }
 
+fn parse_ip(flag: &str, value: Option<String>) -> IpAddr {
+    let Some(v) = value else {
+        eprintln!("{} expects a value.", flag);
+        print_usage_and_exit(2);
+    };
+    match v.parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => {
+            eprintln!("{} expects a valid IP address.", flag);
+            print_usage_and_exit(2);
+        }
+    }
+}
+
 fn print_usage_and_exit(code: i32) -> ! {
     eprintln!(
         "Usage: stub-dns [options]\n\
@@ -479,6 +513,7 @@ Options:\n\
   --tcp-accept-threads <n>  TCP acceptor threads (default: 2)\n\
   --tcp-worker-threads <n>  TCP worker threads (default: cores)\n\
   --port <n>                UDP/TCP port (default: 53)\n\
+  --bind <ip>               Bind to specific IP (repeat for v4+v6)\n\
   -h, --help                Show this help\n"
     );
     process::exit(code);
